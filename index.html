@@ -62,6 +62,10 @@
   .tagchip:hover{border-color:rgba(34,211,166,.5); color:#bff3e4; transform:translateY(-1px)}
   .tagchip.on{background:linear-gradient(135deg,rgba(34,211,166,.22),rgba(59,130,246,.16));
     border-color:rgba(34,211,166,.55); color:#eafff7}
+  .tagchip.rec{background:linear-gradient(135deg,rgba(245,181,68,.16),rgba(59,130,246,.12));
+    border-color:rgba(245,181,68,.4); color:#ffe0ac}
+  .tagchip.rec.on{background:linear-gradient(135deg,rgba(245,181,68,.3),rgba(34,211,166,.18));
+    border-color:rgba(245,181,68,.7)}
   .tagchip em{font-style:normal; font-size:13px}
   .btn-ghost{
     background:var(--panel); border:1px solid var(--line); color:var(--txt);
@@ -175,6 +179,7 @@
     <div class="toolbar">
       <span id="stat">输入关键词，自动检索全网可用音乐源</span>
       <span class="sp"></span>
+      <button class="btn-ghost" id="refresh" title="重新拉取最新榜单 / 按当前口味重新推荐">↻ 刷新频道</button>
       <button class="btn-ghost" id="probe">检测可播</button>
       <button class="btn-ghost" id="playall">全部播放</button>
     </div>
@@ -234,7 +239,7 @@ const fmt = s => {
   const m = Math.floor(s / 60), x = s % 60;
   return String(m).padStart(2, '0') + ':' + String(x).padStart(2, '0');
 };
-const esc = s => (s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = s => (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const srcName = s => ({kuwo:'酷我', netease:'网易云'}[s] || s);
 
 /* ---------- 热词 ---------- */
@@ -244,45 +249,77 @@ $('#chips').onclick = e => { const b = e.target.closest('button'); if (b) { $('#
 
 /* ---------- 标签频道 ---------- */
 let tags = [];
+let curTag = '';        // 当前频道 key（用于记录口味 & 刷新）
+
 async function loadTags() {
   try {
     const r = await fetch('/api/tags');
     const j = await r.json();
     tags = j.tags || [];
-    $('#tags').innerHTML = tags.map(t =>
-      `<div class="tagchip" data-k="${t.key}"><em>${t.emoji}</em>${t.name}</div>`).join('');
+    $('#tags').innerHTML =
+      `<div class="tagchip rec" data-k="__rec" title="按你的收听记录自动生成"><em>✨</em>为你推荐</div>` +
+      tags.map(t => `<div class="tagchip" data-k="${t.key}"><em>${t.emoji}</em>${t.name}</div>`).join('');
   } catch (e) { }
 }
+
+const hhmm = ts => {
+  const d = ts ? new Date(ts * 1000) : new Date();
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+};
 
 $('#tags').onclick = e => {
   const c = e.target.closest('.tagchip');
   if (c) openChannel(c.dataset.k, c);
 };
 
-async function openChannel(key, chip) {
+async function openChannel(key, chip, refresh) {
   document.querySelectorAll('.tagchip').forEach(x => x.classList.remove('on'));
   if (chip) chip.classList.add('on');
+  curTag = key;
   $('#stat').textContent = '正在载入频道…';
   $('#list').innerHTML = '<div class="empty">载入中…</div>';
   idx = -1;
+  const url = key === '__rec'
+    ? '/api/recommend?limit=40' + (refresh ? '&refresh=1' : '')
+    : '/api/channel?limit=60&key=' + encodeURIComponent(key) + (refresh ? '&refresh=1' : '');
   try {
-    const r = await fetch('/api/channel?key=' + encodeURIComponent(key) + '&limit=60');
+    const r = await fetch(url);
     const j = await r.json();
     if (j.error) throw new Error(j.error);
     songs = j.items || [];
     renderList();
-    $('#stat').textContent = `${j.emoji} ${j.name} · 共 ${songs.length} 首 · 自动从头连播`;
+    const tagTxt = j.based_on && j.based_on.length
+      ? '依据：' + j.based_on.join(' · ')
+      : '自动从头连播';
+    $('#stat').textContent = `${j.emoji} ${j.name} · 共 ${songs.length} 首 · 更新于 ${hhmm(j.ts)} · ${tagTxt}`;
     if (songs.length) playAt(0);
+    else $('#list').innerHTML = '<div class="empty"><h3>暂无可用曲目</h3><div>点「↻ 刷新频道」重试</div></div>';
   } catch (e) {
     $('#list').innerHTML = `<div class="empty"><h3>频道载入失败</h3><div>${esc(e.message)}</div></div>`;
   }
 }
+
+/* 记录这次播放，供「为你推荐」学习口味 */
+function recordPlay(s) {
+  if (!s || !s.title) return;
+  fetch('/api/record?tag=' + encodeURIComponent(curTag) + '&item=' +
+    encodeURIComponent(JSON.stringify({ source: s.source, title: s.title, artist: s.artist })))
+    .catch(() => { });
+}
+
+function refreshChannel() {
+  if (!curTag) return;
+  openChannel(curTag, document.querySelector('.tagchip.on'), true);
+}
+
+$('#refresh').onclick = refreshChannel;
 
 /* ---------- 搜索 ---------- */
 async function search() {
   const kw = $('#kw').value.trim();
   if (!kw) return;
   document.querySelectorAll('.tagchip').forEach(x => x.classList.remove('on'));
+  curTag = '';
   $('#stat').textContent = '正在同时检索多个音源...';
   $('#list').innerHTML = '<div class="empty">检索中…</div>';
   const t0 = performance.now();
@@ -364,7 +401,7 @@ async function playAt(i, auto) {
     $('#nowFrom').textContent = '音源：' + j.via_name + (j.via !== s.source ? '（跨源匹配）' : '');
     au.src = j.stream;
     au.volume = $('#vol').value / 100;
-    await au.play().catch(() => {});
+    au.play().then(() => recordPlay(s)).catch(() => { });
     renderList();
   } catch (e) {
     loading = false;
@@ -376,7 +413,11 @@ function next(auto) {
   if (!songs.length) return;
   if (mode === 'shuffle') { playAt(Math.floor(Math.random() * songs.length), auto); return; }
   let n = idx + 1;
-  if (n >= songs.length) n = 0;
+  if (n >= songs.length) {
+    // 一轮播完：自动重新拉一次榜单，保证听到的是当前最新热门
+    if (curTag) { openChannel(curTag, document.querySelector('.tagchip.on'), true); return; }
+    n = 0;
+  }
   playAt(n, auto);
 }
 function prev() {
