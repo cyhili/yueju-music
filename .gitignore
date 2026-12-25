@@ -1,20 +1,21 @@
 # Python
 __pycache__/
-*.pyc
-
-# 日志
+*.py[cod]
 server.log
 server.err
 
-# 构建产物
-乐聚.apk
-*.apk
-android/debug.keystore
-android/.gradle/
-android/build/
+# 本机收听记录（口味数据，不上传）
+history.json
 
-# 系统/编辑器
-.DS_Store
-Thumbs.db
+# 构建产物 / 签名文件
+*.apk
+乐聚.apk
+*.keystore
+*.jks
+build/
+
+# 编辑器
 .idea/
 .vscode/
+*.iml
+.DS_Store
