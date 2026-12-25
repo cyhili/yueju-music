@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+
+# 日志
+server.log
+server.err
+
+# 构建产物
+乐聚.apk
+*.apk
+android/debug.keystore
+android/.gradle/
+android/build/
+
+# 系统/编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
