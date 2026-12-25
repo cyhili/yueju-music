@@ -4,13 +4,13 @@
 - 同时搜索多个公开音乐源（酷我 / 网易云），合并去重
 - 取播放地址时按"本曲源 -> 其他源同名曲"顺序自动回退，只要网上一处可用就能播
 - /stream 代理音频流，支持 Range 拖动进度，规避跳域与防盗链
-- 频道缓存 10 分钟，过期自动重取；支持按收听记录生成「为你推荐」
 仅使用 Python 标准库，无需安装任何依赖。
 """
 import ast
 import base64
 import json
 import os
+import random
 import re
 import socket
 import sys
@@ -184,7 +184,9 @@ TAGS = [
     {"key": "rise", "name": "飙升榜", "emoji": "📈", "type": "bang", "ref": "93", "kw": ["热门歌曲"]},
     {"key": "trend", "name": "流行趋势", "emoji": "📊", "type": "bang", "ref": "187", "kw": ["流行歌曲"]},
     {"key": "old", "name": "怀旧经典", "emoji": "📻", "type": "bang", "ref": "26", "kw": ["经典老歌", "怀旧金曲", "老歌"]},
-    {"key": "douyin", "name": "抖音热歌", "emoji": "🎬", "type": "bang", "ref": "299", "kw": ["抖音热歌", "抖音 热门", "热门歌曲"]},
+    {"key": "douyin", "name": "抖音热歌", "emoji": "🎬",
+     "type": "bang", "ref": "299", "refs": ["299", "153"],
+     "kw": ["抖音热歌", "抖音 热播", "抖音 翻唱", "抖音 卡点", "抖音神曲"]},
     {"key": "review", "name": "热评共鸣", "emoji": "💬", "type": "bang", "ref": "284", "kw": ["热门歌曲", "情歌"]},
     {"key": "ktv", "name": "KTV必点", "emoji": "🎤", "type": "bang", "ref": "25", "kw": ["KTV必点", "KTV 热唱"]},
     {"key": "guofeng", "name": "古风国风", "emoji": "🏮", "type": "bang", "ref": "278", "kw": ["古风", "国风"]},
@@ -273,6 +275,17 @@ def kuwo_seed_fill(seeds, keep=20):
     return out
 
 
+def rotate_pick(pool, limit):
+    """池子比目标长时：热度最高的几首固定，其余随机抽，刷新时不会永远同一批"""
+    if len(pool) <= limit:
+        return pool
+    keep_n = min(6, max(1, limit // 3))
+    head = pool[:keep_n]
+    rest = pool[keep_n:]
+    random.shuffle(rest)
+    return head + rest[:limit - keep_n]
+
+
 def do_channel(key, limit=60, refresh=False):
     """标签频道：榜单 + 关键词聚合 + VIP 曲目免费版补位，只出能完整播放的曲目"""
     tag = TAG_MAP.get(key)
@@ -294,16 +307,21 @@ def do_channel(key, limit=60, refresh=False):
             except Exception:
                 continue
     else:
-        jobs = {}
-        if tag.get("ref"):
-            jobs["bang"] = POOL.submit(kuwo_bang, tag["ref"], 300)
+        jobs, slots = {}, []
+        refs = tag.get("refs") or ([tag["ref"]] if tag.get("ref") else [])
+        for i, rid in enumerate(refs):           # 多个榜一起上，池子更大
+            slot = "bang%d" % i
+            jobs[slot] = POOL.submit(kuwo_bang, rid, 300)
+            slots.append(slot)
         kws = tag.get("kw") or []
         if isinstance(kws, str):
             kws = [kws]
-        for i, kw in enumerate(kws[:3]):
-            jobs["kw%d" % i] = POOL.submit(do_search, kw, 50)
+        for i, kw in enumerate(kws[:5]):
+            slot = "kw%d" % i
+            jobs[slot] = POOL.submit(do_search, kw, 50)
+            slots.append(slot)
         # 榜单免费曲通常很少，先榜单后关键词搜索补齐
-        for slot in ["bang"] + ["kw%d" % i for i in range(len(kws[:3]))]:
+        for slot in slots:
             f = jobs.get(slot)
             if not f:
                 continue
@@ -328,13 +346,15 @@ def do_channel(key, limit=60, refresh=False):
 
     cands.sort(key=q)          # 稳定的轻量排序：各种改编/翻唱版本往后放
 
-    items = _dedupe(cands, limit)
-    if len(items) < min(limit, 16) and vip_seeds:
-        need = min(limit, 16) - len(items)
+    # 先凑够两倍目标的候选池，再按 6 固定 + 其余轮换 挑出这一批
+    pool = _dedupe(cands, limit * 2)
+    if len(pool) < limit * 2 and vip_seeds:
+        need = limit * 2 - len(pool)
         try:
-            items = _dedupe(items + kuwo_seed_fill(vip_seeds, keep=need * 2), limit)
+            pool = _dedupe(pool + kuwo_seed_fill(vip_seeds, keep=min(80, need)), limit * 2)
         except Exception:
             pass
+    items = rotate_pick(pool, limit)
 
     res = {"key": key, "name": tag["name"], "emoji": tag["emoji"],
            "total": len(items), "items": items,
@@ -470,7 +490,7 @@ def do_recommend(limit=40, refresh=False):
     items = uniq
     res = {"key": "__rec", "name": "为你推荐", "emoji": "✨",
            "total": len(items), "items": items, "based_on": basis,
-           "profile": prof, "ts": int(time.time())}
+           "profile": prof, "ts": int(time.time()), "cached": bool(hit)}
     cache_put(CHANNEL_CACHE, ck, res)
     return res
 
@@ -749,12 +769,11 @@ class Handler(BaseHTTPRequestHandler):
                         urllib.request.Request(target, headers={"User-Agent": UA}),
                         timeout=20)
                 except Exception:
-                    return self._json({"error": "资源拒绕访问(403)"}, 502)
+                    return self._json({"error": "资源拒绝访问(403)"}, 502)
             else:
                 return self._json({"error": "上游错误 %s" % e.code}, 502)
         except Exception as e:
             return self._json({"error": "拉流失败: %s" % str(e)[:80]}, 502)
-
         self.send_response(resp.status if resp.status in (200, 206) else 200)
         ctype = resp.headers.get("Content-Type") or "audio/mpeg"
         self.send_header("Content-Type", ctype)
