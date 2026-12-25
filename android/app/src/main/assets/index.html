@@ -245,7 +245,7 @@ async function doSearch(kw, auto) {
     } else stats.push(SRC[key].name + ' 异常');
   });
 
-  /* 跨源合并 */
+  /* 跳源合并 */
   var map = {}, order = [];
   items.forEach(function (it) {
     var k = norm(it.title) + '|' + norm((it.artist || '').split(' / ')[0]);
@@ -284,7 +284,7 @@ var TAGS = [
   { k: 'rise', e: '📈', n: '飙升榜', t: 'bang', r: '93', kw: ['热门歌曲'] },
   { k: 'trend', e: '📊', n: '流行趋势', t: 'bang', r: '187', kw: ['流行歌曲'] },
   { k: 'old', e: '📻', n: '怀旧经典', t: 'bang', r: '26', kw: ['经典老歌', '怀旧金曲', '老歌'] },
-  { k: 'douyin', e: '🎬', n: '抖音热歌', t: 'bang', r: '299', kw: ['抖音热歌', '抖音 热门', '热门歌曲'] },
+  { k: 'douyin', e: '🎬', n: '抖音热歌', t: 'bang', r: '299', rs: ['299', '153'], kw: ['抖音热歌', '抖音 热播', '抖音 翻唱', '抖音 卡点', '抖音神曲'] },
   { k: 'review', e: '💬', n: '热评共鸣', t: 'bang', r: '284', kw: ['热门歌曲', '情歌'] },
   { k: 'ktv', e: '🎤', n: 'KTV必点', t: 'bang', r: '25', kw: ['KTV必点', 'KTV 热唱'] },
   { k: 'guofeng', e: '🏮', n: '古风国风', t: 'bang', r: '278', kw: ['古风', '国风'] },
@@ -355,8 +355,11 @@ async function channelItems(tag) {
       rows.forEach(function (r) { if (r.free) cands.push(r); });
     }
   } else {
-    var bang = await kuwoBang(tag.r, 300);
-    bang.forEach(function (r) { r.free ? cands.push(r) : vip.push(r); });
+    var refs = tag.rs || (tag.r ? [tag.r] : []);
+    for (i = 0; i < refs.length; i++) {
+      var bang = await kuwoBang(refs[i], 200);
+      bang.forEach(function (r) { r.free ? cands.push(r) : vip.push(r); });
+    }
     for (i = 0; i < tag.kw.length; i++) {
       var rows2 = await kuwoSearch(tag.kw[i], 50);
       rows2.forEach(function (r) { if (r.free) cands.push(r); });
@@ -371,11 +374,19 @@ async function channelItems(tag) {
   }
   cands.sort(function (a, b) { return q(a) - q(b); });   // 改编/翻唱版本往后放
 
-  var list = _uniq(cands, 40);
-  if (list.length < 12 && vip.length) {
-    list = _uniq(list.concat(await seedFill(vip, (12 - list.length) * 2)), 40);
+  var CH = 60, pool = _uniq(cands, CH * 2);
+  if (pool.length < CH * 2 && vip.length) {
+    var need = Math.min(60, CH * 2 - pool.length);
+    pool = _uniq(pool.concat(await seedFill(vip, need)), CH * 2);
   }
-  return list;
+  if (pool.length <= CH) return pool;
+  // 热度最高的 6 首固定，其余随机抽：每次刷新换掉大半
+  var head = pool.slice(0, 6), rest = pool.slice(6);
+  for (var j = rest.length - 1; j > 0; j--) {
+    var r2 = Math.floor(Math.random() * (j + 1)), t = rest[j];
+    rest[j] = rest[r2]; rest[r2] = t;
+  }
+  return head.concat(rest.slice(0, CH - 6));
 }
 
 function findTag(k) {
@@ -520,7 +531,7 @@ function renderList(hintText) {
   main.innerHTML = head + html;
 }
 
-/* ============ 取直链（含跨源回退） ============ */
+/* ============ 取直链（含跳源回退） ============ */
 async function resolveUrl(it) {
   var key = it.source + it.id;
   if (urlCache[key]) return urlCache[key];
