@@ -17,7 +17,7 @@ $env:Path = "$JDK\bin;$env:Path"
 
 Write-Host "== 1/7 准备构建目录"
 Remove-Item -Recurse -Force $WORK -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force -Path "$WORK\main", "$WORK\build\res", "$WORK\build\classes", "$WORK\build\dex" | Out-Null
+New-Item -ItemType Directory -Force -Path "$WORK\main", "$WORK\build\res", "$WORK\build\classes", "$WORK\build\dex", "$WORK\build\gen" | Out-Null
 Copy-Item -Recurse "$PROJ\app\src\main\*" "$WORK\main\"
 
 Write-Host "== 2/7 编译资源 (aapt2 compile)"
@@ -30,12 +30,14 @@ Write-Host "== 3/7 链接清单与资源 (aapt2 link)"
     --manifest "$WORK\main\AndroidManifest.xml" `
     -A "$WORK\main\assets" `
     --min-sdk-version 21 --target-sdk-version 34 `
-    --version-code 1 --version-name 1.0 `
+    --version-code 2 --version-name 1.1 `
+    --java "$WORK\build\gen" `
     "$WORK\build\res\res.zip"
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link 失败" }
 
 Write-Host "== 4/7 编译 Java (javac)"
-$srcs = Get-ChildItem -Recurse "$WORK\main\java" -Filter *.java | ForEach-Object { $_.FullName }
+$srcs = @(Get-ChildItem -Recurse "$WORK\main\java" -Filter *.java | ForEach-Object { $_.FullName })
+$srcs += @(Get-ChildItem -Recurse "$WORK\build\gen" -Filter *.java | ForEach-Object { $_.FullName })
 & "$JDK\bin\javac.exe" -encoding UTF-8 -nowarn --release 8 -classpath $AJAR -d "$WORK\build\classes" $srcs
 if ($LASTEXITCODE -ne 0) { throw "javac 失败" }
 
