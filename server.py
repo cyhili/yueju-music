@@ -3,7 +3,8 @@
 在线音乐聚合播放器 · 本地服务端
 - 同时搜索多个公开音乐源（酷我 / 网易云），合并去重
 - 取播放地址时按"本曲源 -> 其他源同名曲"顺序自动回退，只要网上一处可用就能播
-- /stream 代理音频流，支持 Range 拖动进度，规避跨域与防盗链
+- /stream 代理音频流，支持 Range 拖动进度，规避跳域与防盗链
+- 频道缓存 10 分钟，过期自动重取；支持按收听记录生成「为你推荐」
 仅使用 Python 标准库，无需安装任何依赖。
 """
 import ast
@@ -199,6 +200,8 @@ TAGS = [
 ]
 TAG_MAP = {t["key"]: t for t in TAGS}
 CHANNEL_CACHE = {}
+CHANNEL_TTL = 600                      # 频道数据 10 分钟后自动重取，保证榜单是新的
+HISTORY_FILE = os.path.join(ROOT, "history.json")
 
 
 def kuwo_bang(bid, limit=300):
@@ -246,20 +249,22 @@ def kuwo_seed_fill(seeds, keep=20):
     out = []
 
     def one(it):
-        try:
-            rows = kuwo_search(it["title"] + " " + (it.get("artist") or "").split(" / ")[0], 8)
-        except Exception:
-            return []
         nt = norm(it["title"])
-        for r in rows:
-            if not r.get("free"):
+        queries = [it["title"] + " " + (it.get("artist") or "").split(" / ")[0], it["title"]]
+        for kw in queries:
+            try:
+                rows = kuwo_search(kw, 8)
+            except Exception:
                 continue
-            lowt = clean(r["title"])
-            if "伴奏" in lowt or "片段" in lowt or "试听" in lowt:
-                continue
-            rt = norm(r["title"])
-            if nt and (rt == nt or nt in rt or rt in nt):
-                return [r]
+            for r in rows:
+                if not r.get("free"):
+                    continue
+                lowt = clean(r["title"])
+                if "伴奏" in lowt or "片段" in lowt or "试听" in lowt:
+                    continue
+                rt = norm(r["title"])
+                if nt and (rt == nt or nt in rt or rt in nt):
+                    return [r]
         return []
 
     with ThreadPoolExecutor(max_workers=8) as ex:
@@ -268,13 +273,13 @@ def kuwo_seed_fill(seeds, keep=20):
     return out
 
 
-def do_channel(key, limit=60):
+def do_channel(key, limit=60, refresh=False):
     """标签频道：榜单 + 关键词聚合 + VIP 曲目免费版补位，只出能完整播放的曲目"""
     tag = TAG_MAP.get(key)
     if not tag:
         raise KeyError("未知标签")
     ck = "%s|%d" % (key, limit)
-    hit = cache_get(CHANNEL_CACHE, ck, 3600)
+    hit = None if refresh else cache_get(CHANNEL_CACHE, ck, CHANNEL_TTL)
     if hit:
         return hit
 
@@ -313,6 +318,16 @@ def do_channel(key, limit=60):
             except Exception:
                 continue
 
+    def q(x):
+        low = clean(x.get("title")).lower()
+        s = 0
+        for w in ("伴奏", "cover", "翻唱", "dj", "伴唱", "片段", "铃声", "版）", "版)"):
+            if w in low:
+                s += 1
+        return s
+
+    cands.sort(key=q)          # 稳定的轻量排序：各种改编/翻唱版本往后放
+
     items = _dedupe(cands, limit)
     if len(items) < min(limit, 16) and vip_seeds:
         need = min(limit, 16) - len(items)
@@ -322,7 +337,140 @@ def do_channel(key, limit=60):
             pass
 
     res = {"key": key, "name": tag["name"], "emoji": tag["emoji"],
-           "total": len(items), "items": items}
+           "total": len(items), "items": items,
+           "ts": int(time.time())}
+    cache_put(CHANNEL_CACHE, ck, res)
+    return res
+
+
+# --------------------------------------------------------- 收听记录 + 推荐
+def load_history():
+    try:
+        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, list) else []
+    except Exception:
+        return []
+
+
+def save_history(rows):
+    try:
+        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+            json.dump(rows[-600:], f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def _top(d, n):
+    return [k for k, _ in sorted(d.items(), key=lambda x: (-x[1], x[0]))[:n]]
+
+
+def summarize_history(rows=None):
+    """从收听记录里归纳口味：常听标签、常听歌手、常用源"""
+    rows = load_history() if rows is None else rows
+    tags, artists, srcs = {}, {}, {}
+    for r in rows:
+        t = (r.get("tag") or "").strip()
+        if t and t != "__rec":
+            tags[t] = tags.get(t, 0) + 1
+        # 「为你推荐」里听到的歌不再反过来当作口味来源，避免越推越偏
+        if t != "__rec":
+            for a in (r.get("artist") or "").split(" / "):
+                a = a.strip()
+                if a:
+                    artists[a] = artists.get(a, 0) + 1
+        s = r.get("source") or ""
+        if s:
+            srcs[s] = srcs.get(s, 0) + 1
+    return {"total": len(rows), "tags": _top(tags, 4),
+            "artists": _top(artists, 5), "sources": _top(srcs, 3)}
+
+
+def record_play(item, tag=""):
+    rows = load_history()
+    rows.append({"source": item.get("source") or "", "title": item.get("title") or "",
+                 "artist": item.get("artist") or "", "tag": tag or "",
+                 "ts": int(time.time())})
+    if len(rows) > 600:
+        rows = rows[-600:]
+    save_history(rows)
+    return summarize_history(rows)
+
+
+def do_recommend(limit=40, refresh=False):
+    """根据常听类型自动出歌单：常听标签频道取样 + 常听歌手搜索，并剔除已听过的"""
+    ck = "rec|%d" % limit
+    hit = None if refresh else cache_get(CHANNEL_CACHE, ck, 300)
+    if hit:
+        return hit
+
+    prof = summarize_history()
+    names = {t["key"]: t["name"] for t in TAGS}
+    played = set()
+    for r in load_history():
+        played.add(norm(r.get("title")) + "|" +
+                   norm((r.get("artist") or "").split(" / ")[0]))
+
+    JUNK = ("伴奏", "片段", "试听", "铃声")
+
+    def ok(x):
+        low = clean(x.get("title")).lower()
+        return not any(w in low for w in JUNK)
+
+    groups, basis = [], []
+    tag_keys = [k for k in prof["tags"] if k in TAG_MAP]
+    if tag_keys:
+        futs = [(k, POOL.submit(do_channel, k, 24)) for k in tag_keys[:3]]
+        for k, f in futs:
+            try:
+                rows = (f.result(timeout=35) or {}).get("items") or []
+            except Exception:
+                rows = []
+            groups.append([x for x in rows if ok(x)][::2][:12])
+            basis.append("常听「%s」" % names.get(k, k))
+
+    for a in prof["artists"][:3]:
+        try:
+            rows = POOL.submit(kuwo_search, a, 24).result(timeout=25) or []
+        except Exception:
+            rows = []
+        groups.append([r for r in rows if r.get("free") and ok(r)][:6])
+        basis.append("常听 %s" % a)
+
+    if not any(groups):
+        for k in ("pop", "douyin", "old"):
+            try:
+                rows = (do_channel(k, 20) or {}).get("items") or []
+            except Exception:
+                rows = []
+            groups.append([x for x in rows if ok(x)][::2][:10])
+        basis = ["还没有收听记录，先给你热门混合"]
+
+    # 各组轮流取一首，避免整段都是同一个标签或同一个歌手
+    pool, step = [], 0
+    while any(len(g) > step for g in groups):
+        for g in groups:
+            if len(g) > step:
+                pool.append(g[step])
+        step += 1
+
+    def pk(x):
+        return norm(x["title"]) + "|" + norm((x.get("artist") or "").split(" / ")[0])
+
+    fresh = [x for x in pool if pk(x) not in played]
+    items = _dedupe(fresh if len(fresh) >= 8 else pool, limit)
+    # 同一首歌的各种翻唱/改编只留第一首，避免整张歌单都是同一首
+    seen_t, uniq = set(), []
+    for x in items:
+        nt = norm(x["title"])
+        if nt in seen_t:
+            continue
+        seen_t.add(nt)
+        uniq.append(x)
+    items = uniq
+    res = {"key": "__rec", "name": "为你推荐", "emoji": "✨",
+           "total": len(items), "items": items, "based_on": basis,
+           "profile": prof, "ts": int(time.time())}
     cache_put(CHANNEL_CACHE, ck, res)
     return res
 
@@ -349,7 +497,7 @@ def do_search(kw, limit=30, only=None):
                         "error": str(e)[:80]}
         items.extend(rows)
 
-    # 跨源合并：同一首歌（标题+歌手归一相同）只保留一条，其余记为备用源
+    # 跳源合并：同一首歌（标题+歌手归一相同）只保留一条，其余记为备用源
     merged, order = {}, []
     for it in items:
         k = (norm(it["title"]), norm(it["artist"].split(" / ")[0]))
@@ -392,7 +540,7 @@ def do_search(kw, limit=30, only=None):
 
 
 def resolve_url(item):
-    """本曲源直链 -> 失败则跨源找同名可播版本"""
+    """本曲源直链 -> 失败则跳源找同名可播版本"""
     key = "%s|%s|%s|%s" % (item.get("source"), item.get("id"),
                            item.get("title"), item.get("artist"))
     hit = cache_get(URL_CACHE, key, URL_TTL)
@@ -511,12 +659,33 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/channel":
             key = (qs.get("key") or [""])[0]
             limit = int((qs.get("limit") or ["60"])[0])
+            refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
             try:
-                return self._json(do_channel(key, limit))
+                if key == "__rec":
+                    return self._json(do_recommend(limit, refresh))
+                return self._json(do_channel(key, limit, refresh))
             except KeyError:
                 return self._json({"error": "未知标签"}, 400)
             except Exception as e:
                 return self._json({"error": str(e)[:200]}, 500)
+        if path == "/api/recommend":
+            limit = int((qs.get("limit") or ["40"])[0])
+            refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+            try:
+                return self._json(do_recommend(limit, refresh))
+            except Exception as e:
+                return self._json({"error": str(e)[:200]}, 500)
+        if path == "/api/record":
+            try:
+                item = json.loads((qs.get("item") or ["{}"])[0])
+            except Exception:
+                item = {}
+            tag = (qs.get("tag") or [""])[0]
+            if not item or not item.get("title"):
+                return self._json({"ok": False, "error": "参数错误"}, 400)
+            return self._json({"ok": True, "profile": record_play(item, tag)})
+        if path == "/api/profile":
+            return self._json(summarize_history())
         if path == "/api/url":
             try:
                 item = json.loads((qs.get("item") or ["{}"])[0])
@@ -580,7 +749,7 @@ class Handler(BaseHTTPRequestHandler):
                         urllib.request.Request(target, headers={"User-Agent": UA}),
                         timeout=20)
                 except Exception:
-                    return self._json({"error": "资源拒绝访问(403)"}, 502)
+                    return self._json({"error": "资源拒绕访问(403)"}, 502)
             else:
                 return self._json({"error": "上游错误 %s" % e.code}, 502)
         except Exception as e:
