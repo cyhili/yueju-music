@@ -37,6 +37,13 @@
     padding:6px 12px;border-radius:14px;font-size:12.5px;white-space:nowrap;transition:.15s}
   .tagchip.on{background:linear-gradient(135deg,rgba(34,211,166,.26),rgba(59,130,246,.18));
     border-color:rgba(34,211,166,.55);color:#eafff7}
+  .tagchip.rec{background:linear-gradient(135deg,rgba(245,181,68,.18),rgba(59,130,246,.12));
+    border-color:rgba(245,181,68,.45);color:#ffe0ac}
+  .tagchip.rec.on{background:linear-gradient(135deg,rgba(245,181,68,.32),rgba(34,211,166,.2));
+    border-color:rgba(245,181,68,.72);color:#fff4dd}
+  .rbtn{flex:0 0 auto;width:36px;height:36px;border-radius:11px;border:1px solid var(--line);
+    background:var(--panel);color:#cfd7e6;font-size:16px;line-height:1;display:grid;place-items:center}
+  .rbtn:active{background:rgba(255,255,255,.12)}
 
   main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;
     padding:calc(var(--top) + env(safe-area-inset-top) + 6px) 10px calc(var(--bar) + env(safe-area-inset-bottom) + 10px)}
@@ -96,6 +103,7 @@
       <input id="kw" placeholder="歌名 / 歌手 / 专辑" autocomplete="off" enterkeyhint="search" />
       <button id="go">搜索</button>
     </div>
+    <button class="rbtn" id="refresh" title="刷新">↻</button>
   </div>
   <div class="tags" id="tags"></div>
 </header>
@@ -137,8 +145,8 @@ function fmt(s) {
   return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
 }
 function esc(s) {
-  return (s || '').replace(/[&<>"]/g, function (c) {
-    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+  return (s || '').replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
   });
 }
 function clean(s) {
@@ -222,7 +230,7 @@ var SRC = { kuwo: { name: '酷我', search: kuwoSearch, url: kuwoUrl },
             netease: { name: '网易云', search: neteaseSearch, url: neteaseUrl } };
 
 /* ============ 聚合 ============ */
-var songs = [], idx = -1, urlCache = {};
+var songs = [], idx = -1, urlCache = {}, curTag = '';
 
 async function doSearch(kw, auto) {
   var main = document.getElementById('main');
@@ -237,7 +245,7 @@ async function doSearch(kw, auto) {
     } else stats.push(SRC[key].name + ' 异常');
   });
 
-  /* 跨源合并 */
+  /* 跳源合并 */
   var map = {}, order = [];
   items.forEach(function (it) {
     var k = norm(it.title) + '|' + norm((it.artist || '').split(' / ')[0]);
@@ -263,13 +271,14 @@ async function doSearch(kw, auto) {
   if (!list.length) list = order.map(function (k) { return map[k]; });
   list.sort(function (a, b) { return score(a) - score(b); });
 
-  songs = list; idx = -1;
+  songs = list; idx = -1; curTag = '';
   renderList('共 ' + songs.length + ' 首 · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's · ' + stats.join(' / '));
   if (auto && songs.length) playAt(0);
 }
 
 /* ============ 标签频道 ============ */
 var TAGS = [
+  { k: '__rec', e: '✨', n: '为你推荐', t: 'rec' },
   { k: 'pop', e: '🔥', n: '流行热歌', t: 'bang', r: '93', kw: ['流行热歌', '热门流行'] },
   { k: 'new', e: '🆕', n: '新歌速递', t: 'bang', r: '17', kw: ['新歌', '新歌推荐'] },
   { k: 'rise', e: '📈', n: '飙升榜', t: 'bang', r: '93', kw: ['热门歌曲'] },
@@ -317,57 +326,174 @@ function _uniq(list, cap) {
 
 /* 榜单里 VIP 曲目只有 11 秒试听：用曲名搜同名的免费版/现场版补位 */
 async function seedFill(seeds, keep) {
-  var out = [], nt = '', rows = [];
+  var out = [], nt = '', rows = [], k = 0;
   for (var i = 0; i < seeds.length && i < keep; i++) {
     var s = seeds[i];
     nt = norm(s.title);
-    try {
-      rows = await kuwoSearch(s.title + ' ' + (s.artist || '').split(' / ')[0], 8);
-    } catch (e) { continue; }
-    for (var j = 0; j < rows.length; j++) {
-      var r = rows[j], low = clean(r.title);
-      if (!r.free || low.indexOf('伴奏') >= 0 || low.indexOf('片段') >= 0 || low.indexOf('试听') >= 0) continue;
-      var rt = norm(r.title);
-      if (nt && (rt === nt || rt.indexOf(nt) >= 0 || nt.indexOf(rt) >= 0)) { out.push(r); break; }
+    var queries = [s.title + ' ' + (s.artist || '').split(' / ')[0], s.title];
+    for (k = 0; k < queries.length; k++) {
+      try { rows = await kuwoSearch(queries[k], 8); } catch (e) { continue; }
+      var hit = null;
+      for (var j = 0; j < rows.length; j++) {
+        var r = rows[j], low = clean(r.title);
+        if (!r.free || low.indexOf('伴奏') >= 0 || low.indexOf('片段') >= 0 || low.indexOf('试听') >= 0) continue;
+        var rt = norm(r.title);
+        if (nt && (rt === nt || rt.indexOf(nt) >= 0 || nt.indexOf(rt) >= 0)) { hit = r; break; }
+      }
+      if (hit) { out.push(hit); break; }
     }
   }
   return out;
 }
 
+/* 拉一个标签频道的原始曲目（只留完整可播） */
+async function channelItems(tag) {
+  var cands = [], vip = [], i = 0;
+  if (tag.t === 'search') {
+    for (i = 0; i < tag.kw.length; i++) {
+      var rows = await kuwoSearch(tag.kw[i], 40);
+      rows.forEach(function (r) { if (r.free) cands.push(r); });
+    }
+  } else {
+    var bang = await kuwoBang(tag.r, 300);
+    bang.forEach(function (r) { r.free ? cands.push(r) : vip.push(r); });
+    for (i = 0; i < tag.kw.length; i++) {
+      var rows2 = await kuwoSearch(tag.kw[i], 50);
+      rows2.forEach(function (r) { if (r.free) cands.push(r); });
+    }
+  }
+  function q(x) {
+    var low = clean(x.title).toLowerCase(), s = 0;
+    ['伴奏', 'cover', '翻唱', 'dj', '伴唱', '片段', '铃声', '版）', '版)'].forEach(function (w) {
+      if (low.indexOf(w) >= 0) s += 1;
+    });
+    return s;
+  }
+  cands.sort(function (a, b) { return q(a) - q(b); });   // 改编/翻唱版本往后放
+
+  var list = _uniq(cands, 40);
+  if (list.length < 12 && vip.length) {
+    list = _uniq(list.concat(await seedFill(vip, (12 - list.length) * 2)), 40);
+  }
+  return list;
+}
+
+function findTag(k) {
+  for (var i = 0; i < TAGS.length; i++) if (TAGS[i].k === k) return TAGS[i];
+  return null;
+}
+
+function hhmm() {
+  var d = new Date();
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+
 async function openChannel(tag) {
   var main = document.getElementById('main');
   main.innerHTML = '<div class="empty"><span class="spin"></span>正在载入「' + esc(tag.n) + '」…</div>';
-  var cands = [], vip = [], i = 0;
+  curTag = tag.k;
   try {
-    if (tag.t === 'search') {
-      for (i = 0; i < tag.kw.length; i++) {
-        var rows = await kuwoSearch(tag.kw[i], 40);
-        rows.forEach(function (r) { if (r.free) cands.push(r); });
-      }
+    var list, hint;
+    if (tag.t === 'rec') {
+      var r = await buildRec();
+      list = r.list;
+      hint = tag.e + ' ' + tag.n + ' · 共 ' + list.length + ' 首 · ' + r.basis.join(' · ');
     } else {
-      var bang = await kuwoBang(tag.r, 300);
-      bang.forEach(function (r) { r.free ? cands.push(r) : vip.push(r); });
-      for (i = 0; i < tag.kw.length; i++) {
-        var rows2 = await kuwoSearch(tag.kw[i], 50);
-        rows2.forEach(function (r) { if (r.free) cands.push(r); });
-      }
-    }
-    var list = _uniq(cands, 40);
-    if (list.length < 12 && vip.length) {
-      list = _uniq(list.concat(await seedFill(vip, (12 - list.length) * 2)), 40);
+      list = await channelItems(tag);
+      hint = tag.e + ' ' + tag.n + ' · 更新于 ' + hhmm() + ' · 共 ' + list.length + ' 首 · 自动连播';
     }
     songs = list; idx = -1;
-    renderList(tag.e + ' ' + tag.n + ' · 共 ' + list.length + ' 首 · 自动连播');
+    renderList(hint);
     if (list.length) playAt(0);
-    else main.innerHTML = '<div class="empty">该频道暂无可用曲目</div>';
+    else main.innerHTML = '<div class="empty">暂无可用曲目，点右上角 ↻ 重试</div>';
   } catch (e) {
     main.innerHTML = '<div class="empty">频道载入失败：' + esc(e.message) + '</div>';
   }
 }
 
+/* ---------- 收听记录：只存在本机 ---------- */
+function getHist() {
+  try {
+    var h = JSON.parse(localStorage.getItem('yj_hist') || '[]');
+    return h instanceof Array ? h : [];
+  } catch (e) { return []; }
+}
+function recordPlay(s) {
+  if (!s || !s.title) return;
+  var h = getHist();
+  h.push({ title: s.title, artist: s.artist || '', tag: curTag || '', t: Date.now() });
+  if (h.length > 400) h = h.slice(-400);
+  try { localStorage.setItem('yj_hist', JSON.stringify(h)); } catch (e) { }
+}
+
+/* ---------- 为你推荐：常听标签 + 常听歌手自动凑歌单 ---------- */
+async function buildRec() {
+  var h = getHist(), tagc = {}, artc = {}, played = {}, i;
+  h.forEach(function (r) {
+    if (r.tag && r.tag !== '__rec') tagc[r.tag] = (tagc[r.tag] || 0) + 1;
+    // 「为你推荐」里听到的歌不再反过来当口味来源，避免越推越偏
+    if (r.tag !== '__rec') {
+      (r.artist || '').split(' / ').forEach(function (a) {
+        a = a.trim(); if (a) artc[a] = (artc[a] || 0) + 1;
+      });
+    }
+    played[norm(r.title) + '|' + norm((r.artist || '').split(' / ')[0])] = 1;
+  });
+  var topTags = Object.keys(tagc).sort(function (a, b) { return tagc[b] - tagc[a]; }).slice(0, 3);
+  var topArts = Object.keys(artc).sort(function (a, b) { return artc[b] - artc[a]; }).slice(0, 3);
+  var groups = [], basis = [];
+  for (i = 0; i < topTags.length; i++) {
+    var tg = findTag(topTags[i]);
+    if (!tg || tg.t === 'rec') continue;
+    try {
+      var list = await channelItems(tg);
+      groups.push(list.filter(function (x, n) { return n % 2 === 0; }).slice(0, 12));
+      basis.push('常听「' + tg.n + '」');
+    } catch (e) { }
+  }
+  for (i = 0; i < topArts.length; i++) {
+    try {
+      var rows = await kuwoSearch(topArts[i], 24);
+      groups.push(rows.filter(function (r) { return r.free; }).slice(0, 6));
+      basis.push('常听 ' + topArts[i]);
+    } catch (e) { }
+  }
+  if (!groups.length) {
+    var defs = ['pop', 'douyin', 'old'];
+    for (i = 0; i < defs.length; i++) {
+      var dt = findTag(defs[i]);
+      if (!dt) continue;
+      try {
+        var dl = await channelItems(dt);
+        groups.push(dl.filter(function (x, n) { return n % 2 === 0; }).slice(0, 10));
+      } catch (e) { }
+    }
+    basis = ['还没收听记录，先给你热门混合'];
+  }
+  var pool = [], step = 0, more = true;
+  while (more) {
+    more = false;
+    for (i = 0; i < groups.length; i++) {
+      if (groups[i].length > step) { pool.push(groups[i][step]); more = true; }
+    }
+    step++;
+  }
+  var fresh = pool.filter(function (x) {
+    return !played[norm(x.title) + '|' + norm((x.artist || '').split(' / ')[0])];
+  });
+  var out = _uniq(fresh.length >= 8 ? fresh : pool, 40);
+  var seen = {}, uniq = [];
+  out.forEach(function (x) {
+    var nt = norm(x.title);
+    if (seen[nt]) return;
+    seen[nt] = 1; uniq.push(x);
+  });
+  return { list: uniq, basis: basis };
+}
+
 function loadTags() {
   document.getElementById('tags').innerHTML = TAGS.map(function (t) {
-    return '<div class="tagchip" data-k="' + t.k + '">' + t.e + ' ' + t.n + '</div>';
+    return '<div class="tagchip' + (t.t === 'rec' ? ' rec' : '') + '" data-k="' + t.k + '">' + t.e + ' ' + t.n + '</div>';
   }).join('');
 }
 function markTag(k) {
@@ -394,7 +520,7 @@ function renderList(hintText) {
   main.innerHTML = head + html;
 }
 
-/* ============ 取直链（含跨源回退） ============ */
+/* ============ 取直链（含跳源回退） ============ */
 async function resolveUrl(it) {
   var key = it.source + it.id;
   if (urlCache[key]) return urlCache[key];
@@ -449,7 +575,7 @@ async function playAt(i, autoNext) {
   try { MusicNative.playUrl(r.url, 'p'); } catch (e) { toast('播放失败'); }
 }
 window.__onPlay = function (ok, msg) {
-  if (ok) { setPlaying(true); renderList('正在播放'); }
+  if (ok) { setPlaying(true); recordPlay(songs[idx]); renderList(curTag ? '正在播放 · 已记住这首歌的喜好' : '正在播放'); }
   else {
     toast('播放失败：' + msg);
     if (idx >= 0 && songs[idx]) songs[idx].playable = false;
@@ -466,7 +592,12 @@ window.__onEnd = function () { next(true); };
 
 function next(auto) {
   if (!songs.length) return;
-  var n = idx + 1; if (n >= songs.length) n = 0;
+  var n = idx + 1;
+  if (n >= songs.length) {
+    var tg = findTag(curTag);          // 播完一轮：自动重新拉一次最新榜单
+    if (tg) { openChannel(tg); return; }
+    n = 0;
+  }
   playAt(n, auto);
 }
 function prev() {
@@ -497,6 +628,11 @@ document.getElementById('bPlay').onclick = function () {
 };
 document.getElementById('bNext').onclick = function () { next(false); };
 document.getElementById('bPrev').onclick = prev;
+document.getElementById('refresh').onclick = function () {
+  var tg = findTag(curTag);
+  if (tg) { toast('正在刷新最新榜单…', 900); openChannel(tg); }
+  else toast('先点一个标签，或直接搜歌');
+};
 
 /* 进度条点击 seek */
 document.getElementById('pbar').addEventListener('click', function (e) {
